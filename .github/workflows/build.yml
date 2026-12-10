@@ -1,10 +1,10 @@
 name: Build signed Caddy (RFC2136 DNS-01)
 
 # Kein stumpfes Main-Tracking:
-#  - pull_request: nur Checks (Required Status Checks fuer Renovate-Automerge)
+#  - pull_request: nur Checks (Required Status Check `verify` fuer Renovate-Automerge)
 #  - push main:    Renovate hat Pins gebumpt -> bauen, publizieren, signieren
-#  - schedule:     taeglich NUR PRUEFEN; rebuild/push nur wenn sich der
-#                  upstream Base-Digest geaendert hat (CVE-/OS-Fixes)
+#  - schedule:     taeglich pruefen; rebuild/push wenn der upstream Base-Digest
+#                  sich aendert ODER montags (Wochen-Rebuild, s. u.)
 #  - dispatch:     manuell
 on:
   pull_request:
@@ -26,23 +26,45 @@ permissions:
   contents: read
 
 env:
-  CADDY_VERSION: '2.11.9'
   IMAGE: ghcr.io/lenucksi/caddy-rfc2136
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       publish: ${{ steps.decide.outputs.publish }}
+      caddy_version: ${{ steps.pins.outputs.caddy_version }}
       base_digest: ${{ steps.base.outputs.digest }}
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
+      # Eine Quelle fuer den Pin: das Dockerfile. Renovate bumpt dort das ARG,
+      # der Workflow baut genau diesen Wert (vorher stand die Version doppelt hier).
+      - name: Read pins from Dockerfile
+        id: pins
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^ARG CADDY_VERSION=//p' Dockerfile | head -1)
+          if [ -z "$v" ]; then
+            echo "CADDY_VERSION nicht im Dockerfile gefunden"
+            exit 1
+          fi
+          echo "caddy_version=$v" >> "$GITHUB_OUTPUT"
+          echo "CADDY_VERSION=$v"
+
       - uses: docker/setup-buildx-action@v4.4.1
 
-      - name: Login to GHCR (nur fuer Inspect des aktuellen Images)
+      - name: Login to GHCR
         uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
@@ -53,7 +75,7 @@ jobs:
         id: base
         run: |
           set -euo pipefail
-          D=$(docker buildx imagetools inspect "caddy:${CADDY_VERSION}-alpine" \
+          D=$(docker buildx imagetools inspect "caddy:${{ steps.pins.outputs.caddy_version }}-alpine" \
                 --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=$D" >> "$GITHUB_OUTPUT"
           echo "Base-Digest: $D"
@@ -66,7 +88,7 @@ jobs:
           provenance: false
           push: false
           build-args: |
-            CADDY_VERSION=${{ env.CADDY_VERSION }}
+            CADDY_VERSION=${{ steps.pins.outputs.caddy_version }}
             BASE_DIGEST=${{ steps.base.outputs.digest }}
           tags: caddy-rfc2136:verify
 
@@ -77,15 +99,27 @@ jobs:
           grep -q 'dns.providers.rfc2136' /tmp/modules.txt
           grep -q 'events.handlers.exec' /tmp/modules.txt
 
-      - name: Gate 2 - Trivy (HIGH/CRITICAL, fixbar)
+      # Report-only: eine neue Base-CVE darf Renovate-Automerge nicht dauerhaft
+      # blockieren. Fixbarer Status kommt aus dem Wochen-Rebuild, die
+      # CVE-Beobachtung aus security-supply-chain.yml (SARIF im Security-Tab).
+      - name: Trivy (HIGH/CRITICAL, report-only)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: caddy-rfc2136:verify
           format: table
-          exit-code: '1'
+          exit-code: '0'
           ignore-unfixed: true
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
+
+      - name: Check whether the base image changed
+        id: checker
+        if: github.event_name == 'schedule'
+        uses: lucacome/docker-image-update-checker@a9613235d22dc951741aef2b6301da8db05ea5f6 # v3.1.3
+        with:
+          base-image: caddy:${{ steps.pins.outputs.caddy_version }}-alpine
+          image: ${{ env.IMAGE }}:${{ steps.pins.outputs.caddy_version }}
+          platforms: linux/amd64
 
       - name: Decide whether to publish
         id: decide
@@ -96,17 +130,21 @@ jobs:
             echo "Event != schedule -> publish"
             exit 0
           fi
-          CURRENT=$(docker buildx imagetools inspect "${IMAGE}:${CADDY_VERSION}" \
-                      --format '{{index .Image.Config.Labels "org.opencontainers.image.base.digest"}}' \
-                      2>/dev/null || echo "none")
-          echo "Current base label: $CURRENT"
-          if [ "$CURRENT" != "${{ steps.base.outputs.digest }}" ]; then
+          # caddy:<version>-alpine ist eingefroren: der Base-Digest bewegt sich
+          # nicht, apk-Fixes erreichen das Image nur ueber einen Rebuild.
+          if [ "$(date -u +%u)" = "1" ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "Base geaendert -> rebuild + publish"
-          else
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "Keine Aenderung -> kein Push"
+            echo "Montag -> Wochen-Rebuild fuer apk-Sicherheitsfixes"
+            exit 0
           fi
+          if [ "${{ steps.checker.outputs.needs-updating }}" = "true" ] \
+             || [ "${{ steps.checker.outputs.needs-building }}" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Base-Image geaendert oder Image fehlt -> rebuild + publish"
+            exit 0
+          fi
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          echo "Keine Aenderung -> kein Push"
 
   publish:
     needs: verify
@@ -140,17 +178,17 @@ jobs:
           push: true
           provenance: false
           build-args: |
-            CADDY_VERSION=${{ env.CADDY_VERSION }}
+            CADDY_VERSION=${{ needs.verify.outputs.caddy_version }}
             BASE_DIGEST=${{ needs.verify.outputs.base_digest }}
           tags: |
-            ${{ env.IMAGE }}:${{ env.CADDY_VERSION }}
+            ${{ env.IMAGE }}:${{ needs.verify.outputs.caddy_version }}
             ${{ env.IMAGE }}:2
 
       - name: Resolve pushed digest
         id: meta
         run: |
           set -euo pipefail
-          D=$(docker buildx imagetools inspect "${IMAGE}:${CADDY_VERSION}" --format '{{.Manifest.Digest}}')
+          D=$(docker buildx imagetools inspect "${IMAGE}:${{ needs.verify.outputs.caddy_version }}" --format '{{.Manifest.Digest}}')
           echo "digest=$D" >> "$GITHUB_OUTPUT"
           echo "Pushed digest: $D"
 

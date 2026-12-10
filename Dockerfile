@@ -32,6 +32,10 @@ ARG RFC2136_VERSION
 ARG EVENTSEXEC_VERSION
 ARG XNET_VERSION
 ARG BASE_DIGEST
+# Der Base-Tag ist eingefroren: upstream baut caddy:<version>-alpine nicht neu,
+# wenn Alpine Sicherheitsfixes veroeffentlicht. Ohne diesen Schritt bleiben
+# busybox/openssl-CVEs im Image, bis Caddy eine neue Version released.
+RUN apk upgrade --no-cache
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 LABEL org.opencontainers.image.source="https://github.com/lenucksi/caddy-rfc2136" \
       org.opencontainers.image.description="Signed Caddy with RFC2136 DNS-01 for Heinzbox SIP-TLS" \

@@ -1,50 +1,85 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended",
-    ":automerge",
-    ":automergeDigest",
-    ":pinDigests"
+    "config:best-practices",
+    ":automergeDigest"
   ],
-  "automerge": true,
-  "automergeType": "pr",
-  "automergeStrategy": "squash",
+  "labels": ["dependencies"],
+  "assignees": ["@lenucksi"],
+  "minimumReleaseAge": "3 days",
   "platformAutomerge": true,
-  "pruneStaleBranches": true,
-  "ignoreTests": false,
-  "labels": ["renovate"],
+  "prConcurrentLimit": 5,
+  "prCreation": "immediate",
+  "commitMessagePrefix": "chore(deps):",
+  "dependencyDashboard": {
+    "title": "Dependency Dashboard 🤖",
+    "footer": "Renovate prüft täglich. Das Image baut und signiert der Build-Workflow; der Wochen-Rebuild holt apk-Sicherheitsfixes aus dem eingefrorenen Caddy-Base-Tag."
+  },
+  "vulnerabilityAlerts": {
+    "labels": ["security"],
+    "assignees": ["@lenucksi"],
+    "schedule": ["at any time"],
+    "automerge": false
+  },
   "packageRules": [
     {
-      "description": "Patch/Minor/Digest/Pin auto-mergen, sobald die Required Checks gruen sind",
+      "description": "Docker-Images: patch/minor/digest/pin automergen",
+      "matchDatasources": ["docker"],
       "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
-      "automerge": true
+      "automerge": true,
+      "addLabels": ["docker"]
     },
     {
-      "description": "Major-Updates brauchen einen Menschen (Breaks bei Caddy 3.x / Modul-APIs)",
+      "description": "GitHub Actions: patch/minor/digest/pin automergen (inklusive SHA-Pinning)",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
+      "automerge": true,
+      "addLabels": ["github-actions"]
+    },
+    {
+      "description": "Upstream-Versionen (Caddy, golang.org/x/net): patch/minor automergen",
+      "matchDatasources": ["github-releases", "go"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "addLabels": ["docker"]
+    },
+    {
+      "description": "Modul-Commit-Pins nicht automergen: neuer Modul-Code landet sonst ungesehen in einem signierten Produktions-Image",
+      "matchDatasources": ["git-refs"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": false,
+      "addLabels": ["modules"]
+    },
+    {
+      "description": "Major-Updates brauchen einen Menschen (Caddy 3.x, Modul-API-Brüche)",
       "matchUpdateTypes": ["major"],
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["major"]
     }
   ],
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Caddy-Version (Docker-Tags + Builder Image)",
+      "description": "Caddy-Version (Docker-Tags + Builder-Image)",
       "managerFilePatterns": ["/^Dockerfile$/"],
       "matchStrings": [
         "ARG CADDY_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
       ],
       "datasourceTemplate": "github-releases",
-      "depNameTemplate": "caddyserver/caddy"
+      "depNameTemplate": "caddyserver/caddy",
+      "extractVersionTemplate": "^v?(?<version>\\d+\\.\\d+\\.\\d+)$"
     },
     {
       "customType": "regex",
-      "description": "rfc2136 Modul ist auf einen Commit gepinnt (kein Release-Tag aktuell)",
+      "description": "rfc2136-Modul: Commit-Pin, der libdns-1.0.1-Fix hat keinen Tag (v1.0.0 liegt davor). Deshalb master-HEAD-Digest tracken, nicht den Tag.",
       "managerFilePatterns": ["/^Dockerfile$/"],
       "matchStrings": [
-        "ARG RFC2136_VERSION=(?<currentValue>[0-9a-f]{40})"
+        "ARG RFC2136_VERSION=(?<currentDigest>[0-9a-f]{40})"
       ],
-      "datasourceTemplate": "git-refs",
-      "depNameTemplate": "caddy-dns/rfc2136"
+      "currentValueTemplate": "master",
+      "depNameTemplate": "caddy-dns/rfc2136",
+      "packageNameTemplate": "https://github.com/caddy-dns/rfc2136",
+      "datasourceTemplate": "git-refs"
     },
     {
       "customType": "regex",
@@ -58,13 +93,15 @@
     },
     {
       "customType": "regex",
-      "description": "events-exec Modul ist auf einen Commit gepinnt",
+      "description": "events-exec-Modul: Commit-Pin, master-HEAD-Digest tracken",
       "managerFilePatterns": ["/^Dockerfile$/"],
       "matchStrings": [
-        "ARG EVENTSEXEC_VERSION=(?<currentValue>[0-9a-f]{40})"
+        "ARG EVENTSEXEC_VERSION=(?<currentDigest>[0-9a-f]{40})"
       ],
-      "datasourceTemplate": "git-refs",
-      "depNameTemplate": "mholt/caddy-events-exec"
+      "currentValueTemplate": "master",
+      "depNameTemplate": "mholt/caddy-events-exec",
+      "packageNameTemplate": "https://github.com/mholt/caddy-events-exec",
+      "datasourceTemplate": "git-refs"
     }
   ]
 }
