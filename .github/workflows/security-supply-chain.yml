@@ -1,0 +1,92 @@
+name: Security & Supply Chain
+
+# Wöchentlicher, rein berichtender Scan des veröffentlichten Images:
+# SBOM, Grype und Trivy als SARIF ins Security-Tab. Kein Gate, kein Push —
+# Fixes kommen über den Wochen-Rebuild in build.yml.
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/lenucksi/caddy-rfc2136
+
+jobs:
+  scan:
+    name: SBOM + Vulnerability Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Caddy version from Dockerfile
+        id: pins
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^ARG CADDY_VERSION=//p' Dockerfile | head -1)
+          if [ -z "$v" ]; then
+            echo "CADDY_VERSION nicht im Dockerfile gefunden"
+            exit 1
+          fi
+          echo "caddy_version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull published image
+        run: docker pull "${IMAGE}:${{ steps.pins.outputs.caddy_version }}"
+
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}:${{ steps.pins.outputs.caddy_version }}
+          format: cyclonedx-json
+          output-file: sbom-syft.cdx.json
+          artifact-name: sbom-caddy-rfc2136
+
+      - name: Scan with Grype
+        id: grype
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.IMAGE }}:${{ steps.pins.outputs.caddy_version }}
+          severity-cutoff: medium
+          output-format: sarif
+          fail-build: false
+
+      - name: Upload Grype SARIF
+        uses: github/codeql-action/upload-sarif@v4.39.6
+        with:
+          sarif_file: ${{ steps.grype.outputs.sarif }}
+          category: grype
+
+      - name: Scan with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ steps.pins.outputs.caddy_version }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: MEDIUM,HIGH,CRITICAL
+          exit-code: '0'
+
+      - name: Upload Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v4.39.6
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
