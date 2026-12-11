@@ -7,6 +7,7 @@
   "labels": ["dependencies"],
   "assignees": ["@lenucksi"],
   "minimumReleaseAge": "3 days",
+  "rebaseWhen": "behind-base-branch",
   "platformAutomerge": true,
   "prConcurrentLimit": 5,
   "prCreation": "immediate",
