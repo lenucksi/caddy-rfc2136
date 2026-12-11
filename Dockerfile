@@ -12,7 +12,7 @@ ARG EVENTSEXEC_VERSION=3a351bf9c023b8f9305aaceaa5bf004b31a0ca3d
 # CVE-2026-78661 (golang.org/x/net/html DoS): Caddy 2.11.9 zieht v0.60.0,
 # fix ist v0.62.0. `--replace` setzt die Version im Build-go.mod hoch, ohne
 # Caddy selbst zu patchen. Renovate bumped diesen Pin, sobald upstream fixiert.
-ARG XNET_VERSION=v0.63.0
+ARG XNET_VERSION=v0.65.0
 ARG BASE_DIGEST=unknown
 
 FROM caddy:${CADDY_VERSION}-builder AS builder
