@@ -1,8 +1,8 @@
 name: Security & Supply Chain
 
-# Weekly, report-only scan of the published image: SBOM, Grype and Trivy as
-# SARIF into code scanning. No gate, no push - fixes arrive through the weekly
-# rebuild in build.yml.
+# Weekly scan of the published image: SBOM, Grype and Trivy as SARIF into code
+# scanning. Trivy gates on fixable HIGH/CRITICAL - a red run here is the signal
+# that the image needs a rebuild. Nothing is pushed; build.yml does that daily.
 on:
   schedule:
     - cron: '0 5 * * 1'
@@ -76,6 +76,9 @@ jobs:
           sarif_file: ${{ steps.grype.outputs.sarif }}
           category: grype
 
+      # Gating: a fixable HIGH/CRITICAL in the published image turns this run
+      # red, which is the signal. It never blocks a pull request - the image is
+      # already out; the daily rebuild is what ships the fix.
       - name: Scan with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -83,9 +86,11 @@ jobs:
           format: sarif
           output: trivy-results.sarif
           severity: MEDIUM,HIGH,CRITICAL
-          exit-code: '0'
+          ignore-unfixed: true
+          exit-code: '1'
 
       - name: Upload Trivy SARIF
+        if: always()
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-results.sarif

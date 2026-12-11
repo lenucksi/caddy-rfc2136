@@ -3,17 +3,17 @@ name: Build signed Caddy (RFC2136 DNS-01)
 # No blind main tracking:
 #  - pull_request: checks only (required status check `verify` for Renovate automerge)
 #  - push main:    Renovate bumped a pin -> build, publish, sign
-#  - schedule:     check daily; rebuild/push when the upstream base digest
-#                  changed OR on Mondays (weekly rebuild, see below)
+#  - schedule:     rebuild and publish daily: the frozen base tag only gets
+#                  Alpine security fixes through apk upgrade at build time
 #  - dispatch:     manual
 on:
   pull_request:
   push:
     branches: [main]
+    # Only the Dockerfile changes the image. Workflow or Renovate config edits
+    # do not, so they must not produce a new image generation.
     paths:
       - Dockerfile
-      - renovate.json
-      - .github/workflows/build.yml
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
@@ -102,7 +102,7 @@ jobs:
           grep -q 'events.handlers.exec' /tmp/modules.txt
 
       # Report-only: a fresh base-image CVE must not block Renovate automerge
-      # for good. Fixes arrive through the weekly rebuild, and the weekly
+      # for good. Fixes arrive through the daily rebuild, and the weekly
       # security-supply-chain.yml run reports into code scanning.
       - name: Trivy (HIGH/CRITICAL, report-only)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -114,39 +114,16 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
-      - name: Check whether the base image changed
-        id: checker
-        if: github.event_name == 'schedule'
-        uses: lucacome/docker-image-update-checker@a9613235d22dc951741aef2b6301da8db05ea5f6 # v3.1.3
-        with:
-          base-image: caddy:${{ steps.pins.outputs.caddy_version }}-alpine
-          image: ${{ env.IMAGE }}:${{ steps.pins.outputs.caddy_version }}
-          platforms: linux/amd64
-
+      # Every run outside a pull request publishes. The daily schedule is what
+      # carries Alpine security fixes into the image: the pinned
+      # caddy:<version>-alpine tag is frozen upstream, so a digest comparison
+      # can never detect them - only rebuilding with apk upgrade does.
       - name: Decide whether to publish
         id: decide
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "schedule" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "Event != schedule -> publish"
-            exit 0
-          fi
-          # caddy:<version>-alpine is frozen: the base digest never moves, so
-          # apk fixes only reach the image through a rebuild.
-          if [ "$(date -u +%u)" = "1" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "Monday -> weekly rebuild for apk security fixes"
-            exit 0
-          fi
-          if [ "${{ steps.checker.outputs.needs-updating }}" = "true" ] \
-             || [ "${{ steps.checker.outputs.needs-building }}" = "true" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "Base image changed or image missing -> rebuild + publish"
-            exit 0
-          fi
-          echo "publish=false" >> "$GITHUB_OUTPUT"
-          echo "No change -> no push"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "Event: ${{ github.event_name }} -> publish"
 
   publish:
     needs: verify
@@ -194,7 +171,10 @@ jobs:
           echo "digest=$D" >> "$GITHUB_OUTPUT"
           echo "Pushed digest: $D"
 
-      - name: Install cosign (fixed 3.1.3 for legacy .sig format)
+      # SBOM travels with the image: cosign attach sbom writes the
+      # sha256-<digest>.sbom tag next to the .sig, so it can be fetched with
+      # `cosign download sbom`.
+      - name: Install cosign (pinned; legacy .sig format for containers/image)
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.6
@@ -216,6 +196,20 @@ jobs:
           set -euo pipefail
           cosign verify --key cosign.pub \
             --new-bundle-format=false \
+            "${IMAGE}@${{ steps.meta.outputs.digest }}"
+
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.meta.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+
+      - name: Attach SBOM to the image
+        run: |
+          set -euo pipefail
+          cosign attach sbom --sbom sbom.spdx.json --type spdx \
             "${IMAGE}@${{ steps.meta.outputs.digest }}"
 
       - name: SLSA build provenance (public, additional)

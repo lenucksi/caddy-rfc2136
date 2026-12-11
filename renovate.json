@@ -20,7 +20,7 @@
     "labels": ["security"],
     "assignees": ["@lenucksi"],
     "schedule": ["at any time"],
-    "automerge": false
+    "automerge": true
   },
   "packageRules": [
     {
@@ -66,6 +66,13 @@
       "matchUpdateTypes": ["major"],
       "automerge": false,
       "addLabels": ["major"]
+    },
+    {
+      "description": "Action majors automerge: they do not change the image, and verify still builds it",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major"],
+      "automerge": true,
+      "addLabels": ["github-actions"]
     }
   ],
   "customManagers": [
