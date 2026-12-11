@@ -29,9 +29,13 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "Docker images: the base follows CADDY_VERSION, so no digest pin",
+      "description": "Base image follows CADDY_VERSION (ARG) and is refreshed by the weekly rebuild, so no digest pin",
       "matchDatasources": ["docker"],
-      "pinDigests": false,
+      "pinDigests": false
+    },
+    {
+      "description": "Docker images: patch/minor/digest/pin automerge",
+      "matchDatasources": ["docker"],
       "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
       "automerge": true,
       "addLabels": ["docker"]
