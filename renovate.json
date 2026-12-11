@@ -23,35 +23,41 @@
   },
   "packageRules": [
     {
-      "description": "Docker-Images: patch/minor/digest/pin automergen",
+      "description": "Pins do not change running code: release age has nothing to wait for and only leaves a pending stability-days status",
+      "matchUpdateTypes": ["pin", "pinDigest"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Docker images: the base follows CADDY_VERSION, so no digest pin",
       "matchDatasources": ["docker"],
+      "pinDigests": false,
       "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
       "automerge": true,
       "addLabels": ["docker"]
     },
     {
-      "description": "GitHub Actions: patch/minor/digest/pin automergen (inklusive SHA-Pinning)",
+      "description": "GitHub Actions, including SHA pinning (pinDigest)",
       "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin", "pinDigest"],
       "automerge": true,
       "addLabels": ["github-actions"]
     },
     {
-      "description": "Upstream-Versionen (Caddy, golang.org/x/net): patch/minor automergen",
+      "description": "Upstream versions (Caddy, golang.org/x/net): minor and patch automerge",
       "matchDatasources": ["github-releases", "go"],
       "matchUpdateTypes": ["patch", "minor"],
       "automerge": true,
       "addLabels": ["docker"]
     },
     {
-      "description": "Modul-Commit-Pins nicht automergen: neuer Modul-Code landet sonst ungesehen in einem signierten Produktions-Image",
+      "description": "Module commit pins stay manual: new module code would otherwise land unseen in a signed production image",
       "matchDatasources": ["git-refs"],
       "matchUpdateTypes": ["digest"],
       "automerge": false,
       "addLabels": ["modules"]
     },
     {
-      "description": "Major-Updates brauchen einen Menschen (Caddy 3.x, Modul-API-Brüche)",
+      "description": "Majors need a human (Caddy 3.x, module API breaks)",
       "matchUpdateTypes": ["major"],
       "automerge": false,
       "addLabels": ["major"]
