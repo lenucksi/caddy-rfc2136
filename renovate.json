@@ -1,0 +1,118 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices",
+    ":automergeDigest"
+  ],
+  "labels": ["dependencies"],
+  "assignees": ["@lenucksi"],
+  "minimumReleaseAge": "3 days",
+  "rebaseWhen": "behind-base-branch",
+  "platformAutomerge": true,
+  "prConcurrentLimit": 5,
+  "prCreation": "immediate",
+  "commitMessagePrefix": "chore(deps):",
+  "dependencyDashboard": {
+    "title": "Dependency Dashboard 🤖",
+    "footer": "Renovate runs daily. The build workflow builds and signs the image; the weekly rebuild pulls apk security fixes into the frozen Caddy base tag."
+  },
+  "vulnerabilityAlerts": {
+    "labels": ["security"],
+    "assignees": ["@lenucksi"],
+    "schedule": ["at any time"],
+    "automerge": false
+  },
+  "packageRules": [
+    {
+      "description": "Pins do not change running code: release age has nothing to wait for and only leaves a pending stability-days status",
+      "matchUpdateTypes": ["pin", "pinDigest"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Base image follows CADDY_VERSION (ARG) and is refreshed by the weekly rebuild, so no digest pin",
+      "matchDatasources": ["docker"],
+      "pinDigests": false
+    },
+    {
+      "description": "Docker images: patch/minor/digest/pin automerge",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
+      "automerge": true,
+      "addLabels": ["docker"]
+    },
+    {
+      "description": "GitHub Actions, including SHA pinning (pinDigest)",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin", "pinDigest"],
+      "automerge": true,
+      "addLabels": ["github-actions"]
+    },
+    {
+      "description": "Upstream versions (Caddy, golang.org/x/net): minor and patch automerge",
+      "matchDatasources": ["github-releases", "go"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "addLabels": ["docker"]
+    },
+    {
+      "description": "Module commit pins stay manual: new module code would otherwise land unseen in a signed production image",
+      "matchDatasources": ["git-refs"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": false,
+      "addLabels": ["modules"]
+    },
+    {
+      "description": "Majors need a human (Caddy 3.x, module API breaks)",
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "addLabels": ["major"]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Caddy-Version (Docker-Tags + Builder-Image)",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": [
+        "ARG CADDY_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "caddyserver/caddy",
+      "extractVersionTemplate": "^v?(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "rfc2136 module: commit pin. The libdns 1.0.1 fix has no tag (v1.0.0 is older), so track the master HEAD digest instead of the tag.",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": [
+        "ARG RFC2136_VERSION=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "currentValueTemplate": "master",
+      "depNameTemplate": "caddy-dns/rfc2136",
+      "packageNameTemplate": "https://github.com/caddy-dns/rfc2136",
+      "datasourceTemplate": "git-refs"
+    },
+    {
+      "customType": "regex",
+      "description": "golang.org/x/net Version-Override (CVE-Fix)",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": [
+        "ARG XNET_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "go",
+      "depNameTemplate": "golang.org/x/net"
+    },
+    {
+      "customType": "regex",
+      "description": "events-exec module: commit pin, track the master HEAD digest",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": [
+        "ARG EVENTSEXEC_VERSION=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "currentValueTemplate": "master",
+      "depNameTemplate": "mholt/caddy-events-exec",
+      "packageNameTemplate": "https://github.com/mholt/caddy-events-exec",
+      "datasourceTemplate": "git-refs"
+    }
+  ]
+}

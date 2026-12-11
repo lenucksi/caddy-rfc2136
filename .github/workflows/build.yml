@@ -1,0 +1,227 @@
+name: Build signed Caddy (RFC2136 DNS-01)
+
+# No blind main tracking:
+#  - pull_request: checks only (required status check `verify` for Renovate automerge)
+#  - push main:    Renovate bumped a pin -> build, publish, sign
+#  - schedule:     check daily; rebuild/push when the upstream base digest
+#                  changed OR on Mondays (weekly rebuild, see below)
+#  - dispatch:     manual
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - renovate.json
+      - .github/workflows/build.yml
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A push to main must finish: cancelling it skips the signing step, and a
+  # burst of Renovate merges would leave the last commit unsigned.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/lenucksi/caddy-rfc2136
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+      caddy_version: ${{ steps.pins.outputs.caddy_version }}
+      base_digest: ${{ steps.base.outputs.digest }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Single source for the pin: the Dockerfile. Renovate bumps the ARG there,
+      # and the workflow builds exactly that value.
+      - name: Read pins from Dockerfile
+        id: pins
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^ARG CADDY_VERSION=//p' Dockerfile | head -1)
+          if [ -z "$v" ]; then
+            echo "CADDY_VERSION not found in the Dockerfile"
+            exit 1
+          fi
+          echo "caddy_version=$v" >> "$GITHUB_OUTPUT"
+          echo "CADDY_VERSION=$v"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve upstream base digest
+        id: base
+        run: |
+          set -euo pipefail
+          D=$(docker buildx imagetools inspect "caddy:${{ steps.pins.outputs.caddy_version }}-alpine" \
+                --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "digest=$D" >> "$GITHUB_OUTPUT"
+          echo "Base digest: $D"
+
+      - name: Build local (load for scanning)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          provenance: false
+          push: false
+          build-args: |
+            CADDY_VERSION=${{ steps.pins.outputs.caddy_version }}
+            BASE_DIGEST=${{ steps.base.outputs.digest }}
+          tags: caddy-rfc2136:verify
+
+      - name: Gate 1 - required modules present
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint caddy caddy-rfc2136:verify list-modules --skip-standard | tee /tmp/modules.txt
+          grep -q 'dns.providers.rfc2136' /tmp/modules.txt
+          grep -q 'events.handlers.exec' /tmp/modules.txt
+
+      # Report-only: a fresh base-image CVE must not block Renovate automerge
+      # for good. Fixes arrive through the weekly rebuild, and the weekly
+      # security-supply-chain.yml run reports into code scanning.
+      - name: Trivy (HIGH/CRITICAL, report-only)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: caddy-rfc2136:verify
+          format: table
+          exit-code: '0'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Check whether the base image changed
+        id: checker
+        if: github.event_name == 'schedule'
+        uses: lucacome/docker-image-update-checker@a9613235d22dc951741aef2b6301da8db05ea5f6 # v3.1.3
+        with:
+          base-image: caddy:${{ steps.pins.outputs.caddy_version }}-alpine
+          image: ${{ env.IMAGE }}:${{ steps.pins.outputs.caddy_version }}
+          platforms: linux/amd64
+
+      - name: Decide whether to publish
+        id: decide
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Event != schedule -> publish"
+            exit 0
+          fi
+          # caddy:<version>-alpine is frozen: the base digest never moves, so
+          # apk fixes only reach the image through a rebuild.
+          if [ "$(date -u +%u)" = "1" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Monday -> weekly rebuild for apk security fixes"
+            exit 0
+          fi
+          if [ "${{ steps.checker.outputs.needs-updating }}" = "true" ] \
+             || [ "${{ steps.checker.outputs.needs-building }}" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Base image changed or image missing -> rebuild + publish"
+            exit 0
+          fi
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          echo "No change -> no push"
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.publish == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          provenance: false
+          build-args: |
+            CADDY_VERSION=${{ needs.verify.outputs.caddy_version }}
+            BASE_DIGEST=${{ needs.verify.outputs.base_digest }}
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.verify.outputs.caddy_version }}
+            ${{ env.IMAGE }}:2
+
+      - name: Resolve pushed digest
+        id: meta
+        run: |
+          set -euo pipefail
+          D=$(docker buildx imagetools inspect "${IMAGE}:${{ needs.verify.outputs.caddy_version }}" --format '{{.Manifest.Digest}}')
+          echo "digest=$D" >> "$GITHUB_OUTPUT"
+          echo "Pushed digest: $D"
+
+      - name: Install cosign (fixed 3.1.3 for legacy .sig format)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Sign by digest with our key (legacy .sig, Podman-policy compatible)
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cosign sign --key env://COSIGN_PRIVATE_KEY --yes \
+            --new-bundle-format=false \
+            --registry-referrers-mode=legacy \
+            --use-signing-config=false \
+            "${IMAGE}@${{ steps.meta.outputs.digest }}"
+
+      - name: Verify signature with committed public key
+        run: |
+          set -euo pipefail
+          cosign verify --key cosign.pub \
+            --new-bundle-format=false \
+            "${IMAGE}@${{ steps.meta.outputs.digest }}"
+
+      - name: SLSA build provenance (public, additional)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.meta.outputs.digest }}
+          push-to-registry: true
+        continue-on-error: true
