@@ -1,0 +1,34 @@
+name: Retention
+
+# Keeps the GHCR package small. Container image storage is free for public
+# images, so this is hygiene, not cost: every build produces five versions
+# (image, digest alias, .sig, .sbom, attestation).
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      # The moving tags are excluded so `:2` and `:2.11.9` can never be pruned.
+      # The repo token needs Admin access on the package:
+      # Package settings -> Manage Actions Access -> this repository -> Admin.
+      - name: Delete old package versions
+        uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5.0.0
+        with:
+          package-name: caddy-rfc2136
+          package-type: container
+          min-versions-to-keep: 8
+          ignore-versions: '^(2|2\.11\.9)$'
