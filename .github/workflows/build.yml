@@ -20,7 +20,9 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to main must finish: cancelling it skips the signing step, and a
+  # burst of Renovate merges would leave the last commit unsigned.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
