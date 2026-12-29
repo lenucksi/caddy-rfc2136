@@ -4,6 +4,7 @@
     "config:best-practices",
     ":automergeDigest"
   ],
+  "lockFileMaintenance": { "schedule": ["at any time"] },
   "labels": ["dependencies"],
   "assignees": ["@lenucksi"],
   "minimumReleaseAge": "3 days",
